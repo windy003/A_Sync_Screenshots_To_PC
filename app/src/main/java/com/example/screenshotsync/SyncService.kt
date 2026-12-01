@@ -121,7 +121,6 @@ class SyncService : Service() {
         prefs.paused = paused
         SyncState.status.value = if (paused) "已暂停" else "监视中"
         SyncState.log(if (paused) "⏸ 已暂停" else "▶ 已继续")
-        updateNotification()
         if (!paused) kickScan()
     }
 
@@ -137,7 +136,6 @@ class SyncService : Service() {
         SyncState.status.value = "已暂停"
         val mins = (durationMs / 60_000L).toInt()
         SyncState.log("⏸ 暂停 $mins 分钟，将于 ${formatTime(until)} 自动继续")
-        updateNotification()
     }
 
     /** 服务启动 / 恢复时，根据持久化状态还原暂停（含定时暂停）状态 */
@@ -245,7 +243,6 @@ class SyncService : Service() {
                 networkWasLost = true
                 if (SyncState.running.value && !SyncState.paused.value) {
                     SyncState.status.value = "网络已断开"
-                    updateNotification()
                 }
             }
         }
@@ -291,14 +288,12 @@ class SyncService : Service() {
 
         if (prefs.host.isBlank() || prefs.username.isBlank()) {
             SyncState.status.value = "未配置服务器"
-            updateNotification()
             return
         }
 
         val pairs = prefs.pairs
         if (pairs.isEmpty()) {
             SyncState.status.value = "未配置同步对"
-            updateNotification()
             return
         }
 
@@ -322,7 +317,6 @@ class SyncService : Service() {
             if (connErr != null) {
                 SyncState.status.value = "连接失败"
                 SyncState.log("✗ [${pair.localName}] $connErr")
-                updateNotification()
                 continue
             }
 
@@ -337,7 +331,6 @@ class SyncService : Service() {
                 if (file.lastModified > 0L && age < QUIET_PERIOD_MS) continue
 
                 SyncState.status.value = "上传中…"
-                updateNotification()
 
                 when (val result = uploader.upload(file, contentResolver)) {
                     is UploadResult.Uploaded -> {
@@ -359,11 +352,11 @@ class SyncService : Service() {
         }
 
         SyncState.status.value = if (SyncState.paused.value) "已暂停" else "监视中"
-        updateNotification()
     }
 
     // ---- 前台通知 ----
 
+    /** 前台服务强制要求的常驻通知：仅标题与说明，点击打开应用 */
     private fun startInForeground() {
         val notif = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -373,56 +366,20 @@ class SyncService : Service() {
         }
     }
 
-    private fun updateNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification())
-    }
-
     private fun buildNotification(): Notification {
-        val paused = SyncState.paused.value
-        val count = SyncState.uploadedCount.value
-
         val openIntent = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java),
             piFlags()
         )
-
-        val toggle = if (paused) {
-            NotificationCompat.Action(0, "继续", servicePi(ACTION_RESUME))
-        } else {
-            NotificationCompat.Action(0, "暂停", servicePi(ACTION_PAUSE))
-        }
-        val pause30 = NotificationCompat.Action(0, "暂停30分", servicePi(ACTION_PAUSE_30))
-        val stop = NotificationCompat.Action(0, "停止", servicePi(ACTION_STOP))
-
-        val until = SyncState.pausedUntil.value
-        val text = buildString {
-            append(SyncState.status.value)
-            if (paused && until > 0L) append("，${formatTime(until)} 自动继续")
-            if (count > 0) append("，已同步 $count 张")
-        }
-
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(if (paused) "截图同步（已暂停）" else "截图同步")
-            .setContentText(text)
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("截图同步")
+            .setContentText("后台监视并上传截图")
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .addAction(toggle)
-
-        // 未暂停时额外提供「暂停30分」快捷操作
-        if (!paused) builder.addAction(pause30)
-
-        return builder
-            .addAction(stop)
             .build()
-    }
-
-    private fun servicePi(action: String): PendingIntent {
-        val intent = Intent(this, SyncService::class.java).setAction(action)
-        return PendingIntent.getService(this, action.hashCode(), intent, piFlags())
     }
 
     private fun piFlags(): Int {
