@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -45,6 +47,11 @@ class SyncService : Service() {
     private lateinit var prefs: Prefs
     private var observer: ContentObserver? = null
     private var pollJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    /** 上一次是否检测到默认网络丢失，用于只在网络「恢复」时记一条日志，避免刷屏 */
+    @Volatile
+    private var networkWasLost = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -53,6 +60,7 @@ class SyncService : Service() {
         prefs = Prefs(this)
         createChannel()
         registerObserver()
+        registerNetworkCallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -96,6 +104,7 @@ class SyncService : Service() {
     override fun onDestroy() {
         observer?.let { contentResolver.unregisterContentObserver(it) }
         observer = null
+        unregisterNetworkCallback()
         scope.cancel()
         super.onDestroy()
     }
@@ -213,6 +222,50 @@ class SyncService : Service() {
         }
         contentResolver.registerContentObserver(uri, true, obs)
         observer = obs
+    }
+
+    /**
+     * 监听默认网络变化：WiFi 断开后重新连上时立即补扫一次，
+     * 不必等下一次 60 秒轮询（轮询仍保留，作为兜底）。
+     */
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val recovered = networkWasLost
+                networkWasLost = false
+                if (SyncState.running.value && !SyncState.paused.value) {
+                    if (recovered) SyncState.log("⇄ 网络已恢复，立即重试上传")
+                    kickScan()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                networkWasLost = true
+                if (SyncState.running.value && !SyncState.paused.value) {
+                    SyncState.status.value = "网络已断开"
+                    updateNotification()
+                }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: Exception) {
+            // 注册失败不影响功能，轮询会继续兜底
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(cb)
+        } catch (e: Exception) {
+            // 忽略：服务销毁时的注销失败无需处理
+        }
     }
 
     // ---- 扫描 + 上传 ----

@@ -40,6 +40,8 @@ app/src/main/
 - **后台监视**：`SyncService` 是前台服务（`foregroundServiceType="dataSync"`，带常驻通知），
   注册 `ContentObserver` 监听 `MediaStore.Images`，截图目录一有变化就触发一次扫描上传。
   扫描用 `Mutex` 串行化、用 `rescanRequested` 合并抖动，避免一张截图触发多次重复上传。
+- **断网恢复**：`SyncService` 注册默认网络回调，WiFi 重连时立即补扫一次，马上补传断网期间积压的文件；
+  另有 60 秒周期轮询兜底。上传失败的文件不删除本地，网络恢复后会自动重试。
 - **上传后删本地**：上传成功（或服务器已存在同名同大小文件）后，调用 `ScreenshotRepository.deleteLocal`
   按文件路径直接删除并清理 `MediaStore` 记录。
 - **删除权限**：要在后台**无人值守**删除截图，必须有「所有文件访问」(`MANAGE_EXTERNAL_STORAGE`)；
